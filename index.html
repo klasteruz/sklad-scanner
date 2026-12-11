@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b5fff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Сканер складу</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#111;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+#top{position:fixed;top:0;left:0;right:0;z-index:3;background:#0b5fff;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;font-weight:700;font-size:18px;text-align:center}
+#v{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#1b2230}
+#fr{position:fixed;left:50%;top:46%;width:min(68vw,320px);aspect-ratio:1;transform:translate(-50%,-50%);border:4px solid #35d07f;border-radius:22px;box-shadow:0 0 0 100vmax rgba(0,0,0,.45);z-index:2;pointer-events:none;transition:border-color .2s}
+#fr.ok{border-color:#fff}
+#msg{position:fixed;left:16px;right:16px;bottom:calc(150px + env(safe-area-inset-bottom));z-index:3;text-align:center;font-size:16px;line-height:1.35;text-shadow:0 1px 3px #000}
+#msg.err{background:#b3261e;border-radius:14px;padding:12px 14px;text-shadow:none}
+#bar{position:fixed;left:0;right:0;bottom:0;z-index:3;padding:14px 16px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px;background:linear-gradient(transparent,rgba(0,0,0,.75) 35%)}
+.row{display:flex;gap:10px}
+button,a.b{flex:1;border:0;border-radius:14px;padding:14px 10px;font-size:16px;font-weight:600;background:rgba(255,255,255,.18);color:#fff;text-align:center;text-decoration:none;font-family:inherit}
+button:active,a.b:active{background:rgba(255,255,255,.3)}
+#man{display:none;gap:10px}#man.on{display:flex}
+#man input{flex:1;min-width:0;border:0;border-radius:14px;padding:14px;font-size:16px;font-family:inherit}
+#man button{flex:0 0 auto;background:#0b5fff}
+</style>
+</head>
+<body>
+<div id="top">Сканер складу</div>
+<video id="v" playsinline muted autoplay></video>
+<div id="fr"></div>
+<div id="msg">Запускаємо камеру…</div>
+<div id="bar">
+  <div id="man"><input id="code" type="text" placeholder="Код або назва позиції" autocomplete="off" enterkeyhint="go"><button id="go">Знайти</button></div>
+  <div class="row"><button id="torch" style="display:none">🔦 Ліхтарик</button><button id="mbtn">⌨ Ввести вручну</button><a class="b" id="app" href="#">Програма ›</a></div>
+</div>
+<script>
+/* ===== Налаштування: посилання на програму «Тимчасовий склад» (адреса розгортання, що закінчується на /exec) ===== */
+var APP_URL='https://script.google.com/macros/s/AKfycbzWF71pHwePYNNESp2Ni5h_Mbe3ywuQVclfKauCcQBrKDsdgWJP5tVmKlKYFetEqAze5Q/exec';
+/* ============================================================================================================ */
+(function(){
+  var v=document.getElementById('v'),fr=document.getElementById('fr'),msg=document.getElementById('msg'),
+      stream=null,timer=0,det=null,busy=false,done=false,cv=document.createElement('canvas'),jsq=null;
+  function say(t,err){msg.textContent=t;msg.className=err?'err':''}
+  function open(u){location.href=u}
+  document.getElementById('app').href=APP_URL;
+  /* що відкривати за прочитаним текстом */
+  function target(raw){
+    var t=String(raw||'').trim();if(!t)return null;
+    if(t.indexOf(APP_URL)===0)return t;                                   /* посилання з етикетки програми */
+    if(/^https?:\/\//i.test(t))return null;                               /* чужі посилання не відкриваємо */
+    return APP_URL+'?q='+encodeURIComponent(t.slice(0,60));               /* звичайний код/назва → пошук */
+  }
+  window.__target=target;
+  function hit(raw){
+    if(done)return;var u=target(raw);
+    if(!u){say('Це не код цієї програми: «'+String(raw).slice(0,60)+'». Наведіть на етикетку складу.',true);return}
+    done=true;fr.className='ok';say('Знайдено — відкриваємо…');
+    try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}
+    stop();open(u)}
+  function stop(){clearInterval(timer);timer=0;if(stream){stream.getTracks().forEach(function(t){t.stop()});stream=null}}
+  /* розпізнавання: вбудований BarcodeDetector, інакше jsQR з інтернету */
+  function loadJsQR(cb){
+    if(window.jsQR)return cb();
+    var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';
+    s.onload=cb;s.onerror=function(){say('Цей телефон не вміє читати QR у браузері. Використайте камеру телефона або «Ввести вручну».',true)};
+    document.head.appendChild(s)}
+  function initDetector(cb){
+    if('BarcodeDetector' in window){
+      var D=window.BarcodeDetector;
+      var mk=function(){det=new D({formats:['qr_code']});cb()};
+      if(D.getSupportedFormats){D.getSupportedFormats().then(function(f){if(f.indexOf('qr_code')>=0)mk();else loadJsQR(cb)}).catch(function(){mk()})}else mk();
+    }else loadJsQR(cb)}
+  function tick(){
+    if(busy||done||!v.videoWidth)return;busy=true;
+    var p;
+    if(det){p=det.detect(v).then(function(r){return r&&r[0]?r[0].rawValue:null})}
+    else{var w=Math.min(640,v.videoWidth),h=Math.round(w*v.videoHeight/v.videoWidth);cv.width=w;cv.height=h;var c=cv.getContext('2d',{willReadFrequently:true});c.drawImage(v,0,0,w,h);
+      var r=window.jsQR(c.getImageData(0,0,w,h).data,w,h,{inversionAttempts:'dontInvert'});p=Promise.resolve(r?r.data:null)}
+    p.then(function(t){busy=false;if(t)hit(t)}).catch(function(){busy=false})}
+  function start(){
+    done=false;fr.className='';
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){say('Камера недоступна у цьому браузері (потрібне захищене з’єднання https). Відкрийте сторінку в Chrome.',true);return}
+    navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false}).then(function(s){
+      stream=s;v.srcObject=s;v.play&&v.play();
+      var tr=s.getVideoTracks()[0],cap=tr.getCapabilities?tr.getCapabilities():{};
+      if(cap.torch)document.getElementById('torch').style.display='';
+      say('Наведіть камеру на QR-код на етикетці');
+      initDetector(function(){clearInterval(timer);timer=setInterval(tick,180)});
+    }).catch(function(e){
+      var n=e&&e.name;
+      say(n==='NotAllowedError'||n==='SecurityError'?'Доступ до камери заборонено. Дозвольте камеру для цього сайту в налаштуваннях браузера (значок біля адреси) і оновіть сторінку.':n==='NotFoundError'?'Камеру не знайдено на цьому пристрої. Скористайтесь «Ввести вручну».':'Не вдалося запустити камеру: '+(e&&e.message||e),true)})}
+  /* кнопки */
+  var on=false;
+  document.getElementById('torch').onclick=function(){var tr=stream&&stream.getVideoTracks()[0];if(!tr)return;on=!on;tr.applyConstraints({advanced:[{torch:on}]}).catch(function(){})};
+  document.getElementById('mbtn').onclick=function(){var m=document.getElementById('man');m.classList.toggle('on');if(m.classList.contains('on'))document.getElementById('code').focus()};
+  function manual(){var t=document.getElementById('code').value.trim();if(!t)return;done=true;stop();open(APP_URL+'?q='+encodeURIComponent(t.slice(0,60)))}
+  document.getElementById('go').onclick=manual;
+  document.getElementById('code').onkeydown=function(e){if(e.key==='Enter')manual()};
+  /* повернення назад (кнопка «Назад») — запускаємо камеру знову */
+  window.addEventListener('pageshow',function(e){if(e.persisted||!stream){stop();start()}});
+  document.addEventListener('visibilitychange',function(){if(document.hidden)stop();else if(!done)start()});
+  start();
+})();
+</script>
+</body>
+</html>
